@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isAslab() {
+      return isSignedIn() && currentUserDoc().data.role == 'aslab';
+    }
+
+    function isStaff() {
+      return isSignedIn() && currentUserDoc().data.role in ['aslab', 'asprak', 'asisten'];
+    }
+
+    function isStudent() {
+      return isSignedIn() && currentUserDoc().data.role == 'praktikan';
+    }
+
+    // Profil pengguna: dibaca pengguna login; hanya pemilik akun atau aslab yang dapat memperbarui token/distribusi.
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['aslab', 'asprak', 'praktikan'];
+      allow update: if isSignedIn() && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Lokasi laboratorium: dibaca semua pengguna login, dikelola (CRUD + distribusi) hanya oleh Aslab.
+    match /labs/{labId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAslab();
+    }
+
+    // Data kelas & daftar peserta: dibaca semua pengguna login, dikelola oleh Aslab.
+    match /classes/{classId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAslab();
+    }
+
+    // Sesi praktikum: dibaca semua pengguna login, CRUD & buka/tutup oleh Aslab/Asprak.
+    match /sessions/{sessionId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    // Presensi: ID dokumen wajib `${sessionId}_${studentUid}` untuk mencegah presensi ganda.
+    match /attendance/{attendanceId} {
+      allow read: if isStaff()
+        || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isStudent()
+        && attendanceId == request.resource.data.sessionId + '_' + request.auth.uid
+        && request.resource.data.studentUid == request.auth.uid
+        && get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.status == 'dibuka';
+
+      allow update, delete: if false;
+    }
+
+    // Pengajuan izin: praktikan buat; Asprak/Aslab memeriksa & memberi keputusan.
+    match /leaveRequests/{leaveId} {
+      allow read: if isStaff()
+        || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isStudent()
+        && request.resource.data.studentUid == request.auth.uid
+        && request.resource.data.status == 'menunggu';
+
+      allow update: if isStaff()
+        && request.resource.data.status in ['disetujui', 'ditolak']
+        && request.resource.data.studentUid == resource.data.studentUid
+        && request.resource.data.sessionId == resource.data.sessionId;
+
+      allow delete: if isStaff()
+        || (isStudent() && resource.data.studentUid == request.auth.uid && resource.data.status == 'menunggu');
+    }
+
+    // Tagihan denda keterlambatan:
+    // - ID dokumen wajib `${sessionId}_${studentUid}` (maksimal 1 tagihan per kejadian).
+    // - Client hanya dapat membuat tagihan awal dengan status 'unpaid'; perubahan ke 'paid'/'failed' hanya melalui backend Admin SDK.
+    match /fines/{fineId} {
+      allow read: if isStaff()
+        || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isStudent()
+        && fineId == request.resource.data.sessionId + '_' + request.auth.uid
+        && request.resource.data.studentUid == request.auth.uid
+        && request.resource.data.status == 'unpaid';
+
+      allow update, delete: if false;
+    }
+
+    // Riwayat transaksi Midtrans: dibaca pemilik/staff, hanya ditulis oleh backend Admin SDK (webhook/server).
+    match /transactions/{orderId} {
+      allow read: if isStaff()
+        || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+  }
+}

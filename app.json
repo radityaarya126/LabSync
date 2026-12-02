@@ -32,7 +32,15 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "LabSync membutuhkan akses lokasi untuk memvalidasi presensi praktikum dan menampilkan posisi Anda pada peta laboratorium."
+        }
+      ],
+      "expo-notifications",
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true,
