@@ -20,7 +20,7 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "output": "server",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -40,7 +40,19 @@
         }
       ],
       "expo-notifications",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "LabSync membutuhkan akses kamera untuk memindai QR Code presensi praktikum."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "LabSync membutuhkan akses galeri foto untuk melampirkan bukti pengajuan izin."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

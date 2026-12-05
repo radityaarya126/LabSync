@@ -50,13 +50,13 @@ export default function LabManageScreen() {
   const [labModalVisible, setLabModalVisible] = useState(false);
   const [editingLab, setEditingLab] = useState<LabLocation | null>(null);
   const [labName, setLabName] = useState('');
-  const [labCourse, setLabCourse] = useState('');
   const [labBuilding, setLabBuilding] = useState('Gedung Fasilkom');
   const [labLat, setLabLat] = useState('-7.9525');
   const [labLng, setLabLng] = useState('112.6139');
   const [labRadius, setLabRadius] = useState('50');
   const [labGrace, setLabGrace] = useState('15');
   const [labFine, setLabFine] = useState('10000');
+  const [labFormError, setLabFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Separate Bulk Insert Modal (labs | students | aspraks)
@@ -64,6 +64,7 @@ export default function LabManageScreen() {
   const [bulkCourseName, setBulkCourseName] = useState('Pemrograman Perangkat Bergerak');
   const [bulkTargetLabId, setBulkTargetLabId] = useState('');
   const [csvInput, setCsvInput] = useState('');
+  const [bulkFormError, setBulkFormError] = useState<string | null>(null);
   const [labDraftRows, setLabDraftRows] = useState<BulkLabDraftRow[]>([]);
   const [memberDraftRows, setMemberDraftRows] = useState<BulkMemberDraftRow[]>(
     []
@@ -86,7 +87,6 @@ export default function LabManageScreen() {
     if (lab) {
       setEditingLab(lab);
       setLabName(lab.name);
-      setLabCourse(lab.courseName);
       setLabBuilding(lab.building);
       setLabLat(String(lab.latitude));
       setLabLng(String(lab.longitude));
@@ -96,7 +96,6 @@ export default function LabManageScreen() {
     } else {
       setEditingLab(null);
       setLabName('');
-      setLabCourse('');
       setLabBuilding('Gedung Fasilkom');
       setLabLat('-7.9525');
       setLabLng('112.6139');
@@ -104,32 +103,30 @@ export default function LabManageScreen() {
       setLabGrace('15');
       setLabFine('10000');
     }
+    setLabFormError(null);
     setLabModalVisible(true);
   };
 
   const handleSaveSingleLab = async () => {
+    setLabFormError(null);
     const lat = Number(labLat);
     const lng = Number(labLng);
     const radius = Number(labRadius);
     const grace = Number(labGrace);
     const fine = Number(labFine);
 
-    if (!labName.trim() || !labCourse.trim() || !labBuilding.trim()) {
-      setStatusBanner({
-        ok: false,
-        message: 'Nama lab, mata kuliah, dan gedung wajib diisi.',
-      });
+    if (!labName.trim() || !labBuilding.trim()) {
+      setLabFormError('Nama laboratorium dan gedung wajib diisi.');
       return;
     }
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      setStatusBanner({ ok: false, message: 'Koordinat tidak valid.' });
+      setLabFormError('Koordinat latitude dan longitude tidak valid.');
       return;
     }
 
     setSaving(true);
     const payload = {
       name: labName.trim(),
-      courseName: labCourse.trim(),
       building: labBuilding.trim(),
       latitude: lat,
       longitude: lng,
@@ -142,9 +139,11 @@ export default function LabManageScreen() {
       ? await editLab(editingLab.id, payload)
       : await addLab(payload);
     setSaving(false);
-    setStatusBanner(res);
     if (res.ok) {
+      setStatusBanner(res);
       setLabModalVisible(false);
+    } else {
+      setLabFormError(res.message);
     }
   };
 
@@ -154,9 +153,11 @@ export default function LabManageScreen() {
     setCsvInput('');
     setLabDraftRows([]);
     setMemberDraftRows([]);
+    setBulkFormError(null);
   };
 
   const handleParseCsv = () => {
+    setBulkFormError(null);
     if (!bulkKind) return;
     if (bulkKind === 'labs') {
       setLabDraftRows(parseBulkLabCsv(csvInput));
@@ -166,6 +167,7 @@ export default function LabManageScreen() {
   };
 
   const handleSubmitBulk = async () => {
+    setBulkFormError(null);
     if (!bulkKind) return;
     setSaving(true);
     let res: { ok: boolean; message: string };
@@ -181,9 +183,11 @@ export default function LabManageScreen() {
     }
 
     setSaving(false);
-    setStatusBanner(res);
     if (res.ok) {
+      setStatusBanner(res);
       setBulkKind(null);
+    } else {
+      setBulkFormError(res.message);
     }
   };
 
@@ -310,9 +314,7 @@ export default function LabManageScreen() {
                 <View style={styles.labCardHeader}>
                   <View style={styles.labCardTitleWrap}>
                     <Text style={styles.labCardTitle}>{lab.name}</Text>
-                    <Text style={styles.labCardSub}>
-                      {lab.courseName} • {lab.building}
-                    </Text>
+                    <Text style={styles.labCardSub}>{lab.building}</Text>
                     <Text style={styles.labCardMeta}>
                       Radius {lab.radiusMeters} m • Toleransi{' '}
                       {lab.gracePeriodMinutes} mnt • Denda Rp{' '}
@@ -436,18 +438,18 @@ export default function LabManageScreen() {
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
               <View style={styles.formStack}>
+                {labFormError && (
+                  <View style={[styles.banner, styles.bannerErr]}>
+                    <Text style={[styles.bannerText, { color: LabColors.danger }]}>
+                      {labFormError}
+                    </Text>
+                  </View>
+                )}
                 <Text style={styles.inputLabel}>Nama Laboratorium</Text>
                 <TextInput
                   value={labName}
                   onChangeText={setLabName}
                   placeholder="Contoh: Lab PPK A1 (R.301)"
-                  style={styles.input}
-                />
-                <Text style={styles.inputLabel}>Mata Kuliah</Text>
-                <TextInput
-                  value={labCourse}
-                  onChangeText={setLabCourse}
-                  placeholder="Contoh: Pemrograman Perangkat Bergerak"
                   style={styles.input}
                 />
                 <Text style={styles.inputLabel}>Gedung / Ruangan</Text>
@@ -561,6 +563,13 @@ export default function LabManageScreen() {
 
             <ScrollView showsVerticalScrollIndicator={false}>
               <View style={styles.formStack}>
+                {bulkFormError && (
+                  <View style={[styles.banner, styles.bannerErr]}>
+                    <Text style={[styles.bannerText, { color: LabColors.danger }]}>
+                      {bulkFormError}
+                    </Text>
+                  </View>
+                )}
                 {bulkKind === 'labs' ? (
                   <>
                     <Text style={styles.inputLabel}>

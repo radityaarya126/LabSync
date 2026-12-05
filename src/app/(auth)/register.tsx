@@ -116,26 +116,10 @@ export default function RegisterScreen() {
                     Asprak
                   </Text>
                 </Pressable>
-                <Pressable
-                  onPress={() => setRole('aslab')}
-                  style={[
-                    styles.roleBtn,
-                    role === 'aslab' && styles.roleBtnAslabActive,
-                  ]}>
-                  <Ionicons
-                    name="business"
-                    size={15}
-                    color={role === 'aslab' ? '#FFFFFF' : LabColors.textSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.roleBtnText,
-                      role === 'aslab' && styles.roleBtnTextActive,
-                    ]}>
-                    Aslab
-                  </Text>
-                </Pressable>
               </View>
+              <Text style={styles.roleNote}>
+                Akun Aslab dibuat langsung oleh administrator melalui Firebase Console.
+              </Text>
             </View>
 
             <View style={styles.inputGroup}>
@@ -151,22 +135,14 @@ export default function RegisterScreen() {
 
             <View style={styles.inputGroup}>
               <Text style={styles.label}>
-                {role === 'praktikan'
-                  ? 'NIM'
-                  : role === 'asprak'
-                  ? 'Kode Asprak'
-                  : 'Kode Aslab'}
+                {role === 'praktikan' ? 'NIM' : 'Kode Asprak'}
               </Text>
               <TextInput
                 value={identifier}
                 onChangeText={setIdentifier}
                 autoCapitalize="characters"
                 placeholder={
-                  role === 'praktikan'
-                    ? '235150201111001'
-                    : role === 'asprak'
-                    ? 'ASP-01'
-                    : 'ASL-01'
+                  role === 'praktikan' ? '235150201111001' : 'ASP-01'
                 }
                 placeholderTextColor={LabColors.textMuted}
                 style={styles.input}
@@ -304,9 +280,10 @@ const styles = StyleSheet.create({
     backgroundColor: LabColors.assistantAccent,
     borderColor: LabColors.assistantAccent,
   },
-  roleBtnAslabActive: {
-    backgroundColor: '#7C3AED',
-    borderColor: '#7C3AED',
+  roleNote: {
+    fontSize: 11,
+    color: LabColors.textMuted,
+    marginTop: 2,
   },
   roleBtnText: {
     fontSize: 13,

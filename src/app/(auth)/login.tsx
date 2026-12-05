@@ -54,7 +54,7 @@ export default function LoginScreen() {
             </View>
             <Text style={styles.title}>LabSync</Text>
             <Text style={styles.subtitle}>
-              Laboratory Synchronization System • Sprint 2
+              Laboratory Synchronization System
             </Text>
           </View>
 

@@ -35,6 +35,7 @@ yarn-error.*
 .env*.local
 backend/.env
 backend/serviceAccountKey.json
+backend/uploads/
 
 # typescript
 *.tsbuildinfo

@@ -216,7 +216,8 @@ export default function DashboardScreen() {
                     <View style={styles.labInfoWrap}>
                       <Text style={styles.labName}>{lab.name}</Text>
                       <Text style={styles.labMeta}>
-                        {lab.courseName} • {lab.building}
+                        {lab.building}
+                        {lab.courseName ? ` • ${lab.courseName}` : ''}
                       </Text>
                       <Text style={styles.labMeta}>
                         {(lab.studentUids ?? []).length} praktikan •{' '}

@@ -1,6 +1,6 @@
 import { PaymentStatus } from '@/types/labsync';
 
-const PAYMENT_TIMEOUT_MS = 12000;
+const PAYMENT_TIMEOUT_MS = 20000;
 
 function getPaymentBaseUrl(): string | null {
   const raw = process.env.EXPO_PUBLIC_PAYMENT_API_URL?.trim();
@@ -22,6 +22,8 @@ export interface VerifyPaymentResponse {
   orderId?: string;
   paymentStatus?: PaymentStatus;
   midtransStatus?: string;
+  paymentType?: string;
+  qrisImageUrl?: string;
 }
 
 export async function createMidtransTransaction(payload: {
@@ -104,10 +106,16 @@ export async function verifyMidtransTransaction(
       };
     }
     return data;
-  } catch {
+  } catch (error) {
+    const detail =
+      error instanceof Error && error.name === 'AbortError'
+        ? 'Timeout saat menghubungi server.'
+        : error instanceof Error
+        ? error.message
+        : 'Koneksi gagal.';
     return {
       ok: false,
-      message: 'Gagal memverifikasi status pembayaran ke server.',
+      message: `Gagal memverifikasi status pembayaran ke server (${detail}).`,
     };
   } finally {
     clearTimeout(timeoutId);

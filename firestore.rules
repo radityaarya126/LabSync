@@ -26,7 +26,7 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && request.auth.uid == uid
         && request.resource.data.uid == uid
-        && request.resource.data.role in ['aslab', 'asprak', 'praktikan'];
+        && request.resource.data.role in ['asprak', 'praktikan'];
       allow update: if isSignedIn() && request.auth.uid == uid
         && request.resource.data.role == resource.data.role;
       allow delete: if false;
@@ -52,7 +52,9 @@ service cloud.firestore {
 
     // Presensi: ID dokumen wajib `${sessionId}_${studentUid}` untuk mencegah presensi ganda.
     match /attendance/{attendanceId} {
-      allow read: if isStaff()
+      allow get: if isStaff()
+        || (isSignedIn() && (resource == null || resource.data.studentUid == request.auth.uid));
+      allow list: if isStaff()
         || (isSignedIn() && resource.data.studentUid == request.auth.uid);
 
       allow create: if isStudent()
@@ -85,7 +87,9 @@ service cloud.firestore {
     // - ID dokumen wajib `${sessionId}_${studentUid}` (maksimal 1 tagihan per kejadian).
     // - Client hanya dapat membuat tagihan awal dengan status 'unpaid'; perubahan ke 'paid'/'failed' hanya melalui backend Admin SDK.
     match /fines/{fineId} {
-      allow read: if isStaff()
+      allow get: if isStaff()
+        || (isSignedIn() && (resource == null || resource.data.studentUid == request.auth.uid));
+      allow list: if isStaff()
         || (isSignedIn() && resource.data.studentUid == request.auth.uid);
 
       allow create: if isStudent()

@@ -1,8 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
+import * as WebBrowser from 'expo-web-browser';
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,7 +22,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { RoleHeaderBar } from '@/components/RoleHeaderBar';
 import { LabColors } from '@/constants/labsyncTheme';
 import { useLabSync } from '@/context/LabSyncContext';
-import { LeaveRequest, LeaveStatus } from '@/types/labsync';
+import { uploadLeaveAttachment } from '@/services/uploadService';
+import { LeaveAttachment, LeaveRequest, LeaveStatus } from '@/types/labsync';
 
 type LeaveFilter = 'semua' | LeaveStatus;
 
@@ -55,6 +63,13 @@ export default function LeavesScreen() {
   const [applyModalVisible, setApplyModalVisible] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [reason, setReason] = useState('');
+  const [draftAttachment, setDraftAttachment] = useState<{
+    uri: string;
+    filename: string;
+    mimeType: string;
+    kind: 'image' | 'file';
+    base64?: string | null;
+  } | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [submittingLeave, setSubmittingLeave] = useState(false);
 
@@ -85,8 +100,74 @@ export default function LeavesScreen() {
   const openApplyModal = () => {
     setSelectedSessionId(sessions[0]?.id ?? '');
     setReason('');
+    setDraftAttachment(null);
     setApplyError(null);
     setApplyModalVisible(true);
+  };
+
+  const handlePickFromCamera = async () => {
+    setApplyError(null);
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      setApplyError('Izin kamera ditolak.');
+      return;
+    }
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.6,
+      base64: true,
+    });
+    if (!res.canceled && res.assets[0]) {
+      const asset = res.assets[0];
+      setDraftAttachment({
+        uri: asset.uri,
+        filename: asset.fileName || `bukti_${Date.now()}.jpg`,
+        mimeType: asset.mimeType || 'image/jpeg',
+        kind: 'image',
+        base64: asset.base64,
+      });
+    }
+  };
+
+  const handlePickFromGallery = async () => {
+    setApplyError(null);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setApplyError('Izin galeri foto ditolak.');
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.6,
+      base64: true,
+    });
+    if (!res.canceled && res.assets[0]) {
+      const asset = res.assets[0];
+      setDraftAttachment({
+        uri: asset.uri,
+        filename: asset.fileName || `foto_${Date.now()}.jpg`,
+        mimeType: asset.mimeType || 'image/jpeg',
+        kind: 'image',
+        base64: asset.base64,
+      });
+    }
+  };
+
+  const handlePickFile = async () => {
+    setApplyError(null);
+    const res = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+    });
+    if (!res.canceled && res.assets[0]) {
+      const asset = res.assets[0];
+      const isImg = (asset.mimeType || '').startsWith('image/');
+      setDraftAttachment({
+        uri: asset.uri,
+        filename: asset.name || `dokumen_${Date.now()}`,
+        mimeType: asset.mimeType || 'application/octet-stream',
+        kind: isImg ? 'image' : 'file',
+      });
+    }
   };
 
   const handleSubmitLeave = async () => {
@@ -101,7 +182,23 @@ export default function LeavesScreen() {
     }
 
     setSubmittingLeave(true);
-    const result = await submitLeaveRequest(selectedSessionId, reason);
+
+    let uploadedAttachment: LeaveAttachment | undefined;
+    if (draftAttachment) {
+      const uploadRes = await uploadLeaveAttachment(draftAttachment);
+      if (!uploadRes.ok) {
+        setSubmittingLeave(false);
+        setApplyError(uploadRes.message);
+        return;
+      }
+      uploadedAttachment = uploadRes.attachment;
+    }
+
+    const result = await submitLeaveRequest(
+      selectedSessionId,
+      reason,
+      uploadedAttachment
+    );
     setSubmittingLeave(false);
 
     if (!result.ok) {
@@ -260,6 +357,42 @@ export default function LeavesScreen() {
                   <Text style={styles.reasonText}>{item.reason}</Text>
                 </View>
 
+                {item.attachment && (
+                  <Pressable
+                    onPress={() =>
+                      void WebBrowser.openBrowserAsync(item.attachment!.url)
+                    }
+                    style={styles.attachmentCard}>
+                    {item.attachment.kind === 'image' ? (
+                      <Image
+                        source={{ uri: item.attachment.url }}
+                        style={styles.attachmentThumb}
+                      />
+                    ) : (
+                      <View style={styles.attachmentFileIcon}>
+                        <Ionicons
+                          name="document-attach-outline"
+                          size={22}
+                          color={LabColors.primary}
+                        />
+                      </View>
+                    )}
+                    <View style={styles.attachmentMeta}>
+                      <Text style={styles.attachmentTitle} numberOfLines={1}>
+                        {item.attachment.name}
+                      </Text>
+                      <Text style={styles.attachmentHint}>
+                        Ketuk untuk membuka bukti lampiran
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name="open-outline"
+                      size={18}
+                      color={LabColors.primary}
+                    />
+                  </Pressable>
+                )}
+
                 {/* Info Klasifikasi AI (Pendukung, bukan penentu) */}
                 <View
                   style={[
@@ -363,16 +496,32 @@ export default function LeavesScreen() {
         transparent
         visible={applyModalVisible}
         onRequestClose={() => setApplyModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Form Pengajuan Izin</Text>
-              <Pressable onPress={() => setApplyModalVisible(false)}>
-                <Ionicons name="close" size={22} color={LabColors.textSecondary} />
-              </Pressable>
+              <View style={styles.modalHeaderActions}>
+                <Pressable
+                  onPress={() => Keyboard.dismiss()}
+                  style={styles.dismissKbBtn}>
+                  <Text style={styles.dismissKbText}>Tutup Keyboard</Text>
+                </Pressable>
+                <Pressable onPress={() => setApplyModalVisible(false)}>
+                  <Ionicons
+                    name="close"
+                    size={22}
+                    color={LabColors.textSecondary}
+                  />
+                </Pressable>
+              </View>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag">
               <View style={styles.formStack}>
                 {applyError && (
                   <Text style={styles.formErrorText}>{applyError}</Text>
@@ -411,10 +560,76 @@ export default function LeavesScreen() {
                   onChangeText={setReason}
                   multiline
                   numberOfLines={4}
+                  returnKeyType="done"
+                  blurOnSubmit
+                  onSubmitEditing={() => Keyboard.dismiss()}
                   placeholder="Jelaskan alasan Anda tidak dapat mengikuti sesi praktikum..."
                   placeholderTextColor={LabColors.textMuted}
                   style={styles.textArea}
                 />
+
+                <Text style={styles.inputLabel}>
+                  Lampiran Bukti (Opsional: Foto atau File)
+                </Text>
+                <View style={styles.attachBtnRow}>
+                  {Platform.OS !== 'web' && (
+                    <Pressable
+                      onPress={handlePickFromCamera}
+                      style={styles.attachBtn}>
+                      <Ionicons
+                        name="camera-outline"
+                        size={16}
+                        color={LabColors.primaryDark}
+                      />
+                      <Text style={styles.attachBtnText}>Kamera</Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    onPress={handlePickFromGallery}
+                    style={styles.attachBtn}>
+                    <Ionicons
+                      name="image-outline"
+                      size={16}
+                      color={LabColors.primaryDark}
+                    />
+                    <Text style={styles.attachBtnText}>Foto</Text>
+                  </Pressable>
+                  <Pressable onPress={handlePickFile} style={styles.attachBtn}>
+                    <Ionicons
+                      name="document-outline"
+                      size={16}
+                      color={LabColors.primaryDark}
+                    />
+                    <Text style={styles.attachBtnText}>File</Text>
+                  </Pressable>
+                </View>
+
+                {draftAttachment && (
+                  <View style={styles.draftAttachPreview}>
+                    {draftAttachment.kind === 'image' ? (
+                      <Image
+                        source={{ uri: draftAttachment.uri }}
+                        style={styles.draftThumb}
+                      />
+                    ) : (
+                      <Ionicons
+                        name="document-text"
+                        size={22}
+                        color={LabColors.primary}
+                      />
+                    )}
+                    <Text style={styles.draftFileName} numberOfLines={1}>
+                      {draftAttachment.filename}
+                    </Text>
+                    <Pressable onPress={() => setDraftAttachment(null)}>
+                      <Ionicons
+                        name="trash-outline"
+                        size={18}
+                        color={LabColors.danger}
+                      />
+                    </Pressable>
+                  </View>
+                )}
 
                 <Pressable
                   onPress={handleSubmitLeave}
@@ -436,7 +651,7 @@ export default function LeavesScreen() {
               </View>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Modal Feedback Pengajuan + Hasil AI */}
@@ -804,6 +1019,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  modalHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dismissKbBtn: {
+    backgroundColor: LabColors.surfaceMuted,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  dismissKbText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: LabColors.textSecondary,
+  },
   modalTitle: {
     fontSize: 18,
     fontWeight: '800',
@@ -950,5 +1181,82 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: 10,
     alignItems: 'center',
+  },
+  attachmentCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: LabColors.background,
+    borderWidth: 1,
+    borderColor: LabColors.border,
+    borderRadius: 10,
+    padding: 8,
+  },
+  attachmentThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    backgroundColor: LabColors.surfaceMuted,
+  },
+  attachmentFileIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    backgroundColor: LabColors.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachmentMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  attachmentTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: LabColors.textPrimary,
+  },
+  attachmentHint: {
+    fontSize: 11,
+    color: LabColors.primary,
+  },
+  attachBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  attachBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: LabColors.primaryLight,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  attachBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: LabColors.primaryDark,
+  },
+  draftAttachPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: LabColors.background,
+    borderWidth: 1,
+    borderColor: LabColors.border,
+    borderRadius: 10,
+    padding: 8,
+  },
+  draftThumb: {
+    width: 40,
+    height: 40,
+    borderRadius: 6,
+  },
+  draftFileName: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: LabColors.textPrimary,
   },
 });

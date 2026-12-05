@@ -4,7 +4,7 @@ import {
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 
 import { auth, isFirebaseConfigured } from '@/config/firebase';
 import { classifyLeaveReason } from '@/services/aiService';
@@ -45,6 +45,7 @@ import { calculateDistanceMeters } from '@/services/locationService';
 import {
   registerForPushNotificationsAsync,
   sendExpoPushNotifications,
+  triggerLocalNotification,
 } from '@/services/notificationService';
 import {
   createMidtransTransaction,
@@ -56,6 +57,7 @@ import {
   FineRecord,
   LabClass,
   LabLocation,
+  LeaveAttachment,
   LeaveRequest,
   PaymentStatus,
   PaymentTransaction,
@@ -93,6 +95,7 @@ interface StartPaymentResult extends ActionResult {
 
 interface VerifyPaymentResult extends ActionResult {
   paymentStatus?: PaymentStatus;
+  qrisImageUrl?: string;
 }
 
 export interface NotificationStatus {
@@ -124,7 +127,7 @@ interface LabSyncContextValue {
   logout: () => Promise<void>;
   addLab: (data: {
     name: string;
-    courseName: string;
+    courseName?: string;
     building: string;
     latitude: number;
     longitude: number;
@@ -155,7 +158,11 @@ interface LabSyncContextValue {
   addClass: (data: {
     name: string;
     courseName: string;
+    labId?: string;
     labRoom: string;
+    gracePeriodMinutes?: number;
+    fineAmount?: number;
+    asprakUids?: string[];
     studentUids: string[];
   }) => Promise<ActionResult>;
   editClass: (
@@ -193,7 +200,8 @@ interface LabSyncContextValue {
   ) => Promise<SubmitAttendanceResult>;
   submitLeaveRequest: (
     sessionId: string,
-    reason: string
+    reason: string,
+    attachment?: LeaveAttachment
   ) => Promise<SubmitLeaveResult>;
   decideLeaveRequest: (
     leaveId: string,
@@ -242,6 +250,11 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [fines, setFines] = useState<FineRecord[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
+
+  // Ref untuk mendeteksi perubahan real-time Firestore & memicu Local Notification (gratis di Expo Go iOS)
+  const prevSessionsRef = useRef<Map<string, PracticumSession> | null>(null);
+  const prevLeavesRef = useRef<Map<string, LeaveRequest> | null>(null);
+  const prevFinesRef = useRef<Map<string, FineRecord> | null>(null);
 
   const syncPushTokenForUser = async (user: UserProfile) => {
     const res = await registerForPushNotificationsAsync();
@@ -325,6 +338,32 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
     }, handleError);
 
     const unsubSessions = subscribeSessions((data) => {
+      if (
+        currentUser.role === 'praktikan' &&
+        prevSessionsRef.current !== null
+      ) {
+        for (const s of data) {
+          const prev = prevSessionsRef.current.get(s.id);
+          if (prev && prev.status !== 'dibuka' && s.status === 'dibuka') {
+            void triggerLocalNotification(
+              'Sesi Praktikum Dibuka',
+              `${s.courseName} (${s.className}) telah dibuka. Silakan lakukan presensi.`,
+              { type: 'session_opened', sessionId: s.id }
+            );
+          } else if (
+            prev &&
+            (prev.scheduleDate !== s.scheduleDate ||
+              prev.timeRange !== s.timeRange)
+          ) {
+            void triggerLocalNotification(
+              'Perubahan Jadwal Praktikum',
+              `Jadwal ${s.courseName} (${s.className}) diperbarui menjadi ${s.scheduleDate} ${s.timeRange}.`,
+              { type: 'schedule_updated', sessionId: s.id }
+            );
+          }
+        }
+      }
+      prevSessionsRef.current = new Map(data.map((s) => [s.id, s]));
       setSessions(data);
       setLoadedForUid(currentUser.uid);
     }, handleError);
@@ -337,13 +376,73 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
 
     const unsubLeaves = subscribeLeaveRequests(
       currentUser,
-      (data) => setLeaveRequests(data),
+      (data) => {
+        if (
+          currentUser.role === 'praktikan' &&
+          prevLeavesRef.current !== null
+        ) {
+          for (const req of data) {
+            const prev = prevLeavesRef.current.get(req.id);
+            if (
+              prev &&
+              prev.status === 'menunggu' &&
+              (req.status === 'disetujui' || req.status === 'ditolak')
+            ) {
+              void triggerLocalNotification(
+                'Keputusan Pengajuan Izin',
+                `Izin Anda untuk ${req.courseName} (${req.className}) telah ${
+                  req.status === 'disetujui'
+                    ? 'disetujui (bebas denda)'
+                    : 'ditolak'
+                }.`,
+                { type: 'leave_decision', leaveId: req.id }
+              );
+            }
+          }
+        }
+        prevLeavesRef.current = new Map(data.map((l) => [l.id, l]));
+        setLeaveRequests(data);
+      },
       handleError
     );
 
     const unsubFines = subscribeFines(
       currentUser,
-      (data) => setFines(data),
+      (data) => {
+        if (
+          currentUser.role === 'praktikan' &&
+          prevFinesRef.current !== null
+        ) {
+          for (const fine of data) {
+            const prev = prevFinesRef.current.get(fine.id);
+            if (!prev) {
+              void triggerLocalNotification(
+                'Tagihan Denda Keterlambatan',
+                `Tagihan Rp ${fine.amount.toLocaleString('id-ID')} untuk ${
+                  fine.courseName
+                } telah dibuat.`,
+                { type: 'fine_created', fineId: fine.id }
+              );
+            } else if (prev.status !== 'paid' && fine.status === 'paid') {
+              void triggerLocalNotification(
+                'Pembayaran Denda Berhasil',
+                `Tagihan denda ${fine.courseName} sebesar Rp ${fine.amount.toLocaleString(
+                  'id-ID'
+                )} telah lunas.`,
+                { type: 'payment_success', fineId: fine.id }
+              );
+            } else if (prev.status !== 'failed' && fine.status === 'failed') {
+              void triggerLocalNotification(
+                'Pembayaran Denda Gagal',
+                `Pembayaran denda ${fine.courseName} gagal. Silakan coba bayar ulang.`,
+                { type: 'payment_failed', fineId: fine.id }
+              );
+            }
+          }
+        }
+        prevFinesRef.current = new Map(data.map((f) => [f.id, f]));
+        setFines(data);
+      },
       handleError
     );
 
@@ -437,6 +536,13 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
   };
 
   const register = async (params: RegisterParams): Promise<ActionResult> => {
+    if (params.role === 'aslab') {
+      return {
+        ok: false,
+        message: 'Pendaftaran akun Aslab tidak tersedia melalui aplikasi.',
+      };
+    }
+
     if (!isFirebaseConfigured || !auth) {
       return {
         ok: false,
@@ -1002,29 +1108,36 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
       });
 
       let createdFine: FineRecord | undefined;
+      let fineWarning = '';
 
       if (isLate && !hasApprovedLeave && fineAmount > 0) {
-        createdFine = await createFineRecord({
-          sessionId,
-          attendanceId: record.id,
-          labId: targetSession.labId,
-          courseName: targetSession.courseName,
-          className: targetSession.className,
-          studentUid: currentUser.uid,
-          studentName: currentUser.name,
-          studentNim: currentUser.identifier,
-          lateMinutes,
-          amount: fineAmount,
-          status: 'unpaid',
-        });
+        try {
+          createdFine = await createFineRecord({
+            sessionId,
+            attendanceId: record.id,
+            labId: targetSession.labId,
+            courseName: targetSession.courseName,
+            className: targetSession.className,
+            studentUid: currentUser.uid,
+            studentName: currentUser.name,
+            studentNim: currentUser.identifier,
+            lateMinutes,
+            amount: fineAmount,
+            status: 'unpaid',
+          });
 
-        if (currentUser.expoPushToken) {
-          void sendExpoPushNotifications(
-            [currentUser.expoPushToken],
-            'Tagihan Denda Keterlambatan',
-            `Anda terlambat ${lateMinutes} menit pada ${targetSession.courseName}. Tagihan denda Rp ${fineAmount.toLocaleString('id-ID')} telah dibuat.`,
-            { type: 'fine_created', fineId: createdFine.id }
-          );
+          if (currentUser.expoPushToken) {
+            void sendExpoPushNotifications(
+              [currentUser.expoPushToken],
+              'Tagihan Denda Keterlambatan',
+              `Anda terlambat ${lateMinutes} menit pada ${targetSession.courseName}. Tagihan denda Rp ${fineAmount.toLocaleString('id-ID')} telah dibuat.`,
+              { type: 'fine_created', fineId: createdFine.id }
+            );
+          }
+        } catch (fineError) {
+          fineWarning = ` (Tagihan denda gagal dicatat: ${translateFirebaseError(
+            fineError
+          )})`;
         }
       }
 
@@ -1032,7 +1145,7 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
         ? ` Status: Terlambat ${lateMinutes} menit${
             createdFine
               ? ` (Denda Rp ${createdFine.amount.toLocaleString('id-ID')})`
-              : ''
+              : fineWarning
           }.`
         : ' Status: Tepat Waktu.';
 
@@ -1049,7 +1162,8 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
 
   const submitLeaveRequest = async (
     sessionId: string,
-    reason: string
+    reason: string,
+    attachment?: LeaveAttachment
   ): Promise<SubmitLeaveResult> => {
     if (!currentUser || currentUser.role !== 'praktikan') {
       return {
@@ -1083,6 +1197,7 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
         studentName: currentUser.name,
         studentNim: currentUser.identifier,
         reason: trimmedReason,
+        attachment,
         aiClassification,
       });
 
@@ -1202,6 +1317,7 @@ export function LabSyncProvider({ children }: { children: React.ReactNode }) {
     return {
       ok: true,
       paymentStatus: res.paymentStatus,
+      qrisImageUrl: res.qrisImageUrl,
       message:
         res.paymentStatus === 'success'
           ? 'Pembayaran denda berhasil diverifikasi!'

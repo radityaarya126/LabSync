@@ -59,6 +59,7 @@ export default function FinesScreen() {
     visible: boolean;
     title: string;
     message: string;
+    qrisImageUrl?: string;
   }>({ visible: false, title: '', message: '' });
 
   if (!currentUser) return null;
@@ -92,6 +93,7 @@ export default function FinesScreen() {
       visible: true,
       title: 'Status Pembayaran',
       message: verifyRes.message,
+      qrisImageUrl: verifyRes.qrisImageUrl,
     });
   };
 
@@ -103,6 +105,7 @@ export default function FinesScreen() {
       visible: true,
       title: 'Verifikasi Server Midtrans',
       message: verifyRes.message,
+      qrisImageUrl: verifyRes.qrisImageUrl,
     });
   };
 
@@ -284,6 +287,27 @@ export default function FinesScreen() {
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>{feedbackModal.title}</Text>
             <Text style={styles.modalDesc}>{feedbackModal.message}</Text>
+            {feedbackModal.qrisImageUrl && (
+              <View style={styles.qrisHelpBox}>
+                <Text style={styles.qrisHelpLabel}>
+                  URL Gambar QRIS (untuk Simulator Midtrans):
+                </Text>
+                <Text selectable style={styles.qrisHelpUrl}>
+                  {feedbackModal.qrisImageUrl}
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    void WebBrowser.openBrowserAsync(
+                      'https://simulator.sandbox.midtrans.com/qris/index'
+                    )
+                  }
+                  style={styles.simOpenBtn}>
+                  <Text style={styles.simOpenBtnText}>
+                    Buka Simulator QRIS Midtrans
+                  </Text>
+                </Pressable>
+              </View>
+            )}
             <Pressable
               onPress={() =>
                 setFeedbackModal((prev) => ({ ...prev, visible: false }))
@@ -396,5 +420,34 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: 10,
     alignItems: 'center',
+  },
+  qrisHelpBox: {
+    backgroundColor: LabColors.background,
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: LabColors.border,
+    gap: 8,
+  },
+  qrisHelpLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: LabColors.textSecondary,
+  },
+  qrisHelpUrl: {
+    fontSize: 11,
+    color: LabColors.primaryDark,
+    fontWeight: '600',
+  },
+  simOpenBtn: {
+    backgroundColor: LabColors.primaryLight,
+    paddingVertical: 9,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  simOpenBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: LabColors.primaryDark,
   },
 });

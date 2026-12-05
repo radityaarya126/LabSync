@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useLocalSearchParams } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -29,7 +30,11 @@ const QUICK_NOTES = [
 ];
 
 export default function CheckInScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, qrCode, autoSubmit } = useLocalSearchParams<{
+    id: string;
+    qrCode?: string;
+    autoSubmit?: string;
+  }>();
   const {
     currentUser,
     sessions,
@@ -46,8 +51,13 @@ export default function CheckInScreen() {
     null
   );
   const [attendanceNote, setAttendanceNote] = useState(QUICK_NOTES[0]);
-  const [enteredCode, setEnteredCode] = useState('');
+  const [enteredCode, setEnteredCode] = useState(qrCode ? String(qrCode) : '');
+  const [qrVerified, setQrVerified] = useState(Boolean(qrCode));
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const scanLockRef = useRef(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [submitting, setSubmitting] = useState(false);
+  const autoSubmittedRef = useRef(false);
   const [feedbackModal, setFeedbackModal] = useState<{
     visible: boolean;
     success: boolean;
@@ -73,6 +83,60 @@ export default function CheckInScreen() {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      autoSubmit !== '1' ||
+      autoSubmittedRef.current ||
+      !session ||
+      !currentUser ||
+      currentUser.role !== 'praktikan' ||
+      locationLoading ||
+      !locationState
+    ) {
+      return;
+    }
+
+    autoSubmittedRef.current = true;
+
+    const already = hasStudentCheckedIn(session.id, currentUser.uid);
+    if (already) {
+      void Promise.resolve().then(() => {
+        setFeedbackModal({
+          visible: true,
+          success: false,
+          message: `Anda sudah absen pada sesi ini pukul ${already.recordedAt}.`,
+        });
+      });
+      return;
+    }
+
+    const coords = locationState.ok
+      ? { latitude: locationState.latitude, longitude: locationState.longitude }
+      : null;
+
+    void submitAttendance(
+      session.id,
+      'Hadir via Scan QR',
+      qrCode ? String(qrCode) : '',
+      coords
+    ).then((result) => {
+      setFeedbackModal({
+        visible: true,
+        success: result.ok,
+        message: result.message,
+      });
+    });
+  }, [
+    autoSubmit,
+    session,
+    currentUser,
+    locationLoading,
+    locationState,
+    qrCode,
+    hasStudentCheckedIn,
+    submitAttendance,
+  ]);
 
   if (!currentUser) return null;
 
@@ -120,6 +184,82 @@ export default function CheckInScreen() {
     !existingRecord &&
     !locationLoading &&
     (!hasLabCoordinates || (locationState?.ok === true && isWithinRadius));
+
+  const handleOpenScanner = async () => {
+    scanLockRef.current = false;
+    if (!cameraPermission?.granted) {
+      const res = await requestCameraPermission();
+      if (!res.granted) {
+        setFeedbackModal({
+          visible: true,
+          success: false,
+          message:
+            'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan untuk memindai QR Code presensi.',
+        });
+        return;
+      }
+    }
+    setScannerVisible(true);
+  };
+
+  const handleBarcodeScanned = async (rawData: string) => {
+    if (scanLockRef.current) return;
+    scanLockRef.current = true;
+    setScannerVisible(false);
+
+    let scannedCode = rawData.trim().toUpperCase();
+
+    try {
+      const parsed = JSON.parse(rawData) as {
+        app?: string;
+        sessionId?: string;
+        code?: string;
+      };
+      if (parsed.app === 'labsync' && parsed.sessionId) {
+        if (parsed.sessionId !== session.id) {
+          setFeedbackModal({
+            visible: true,
+            success: false,
+            message:
+              'QR Code yang dipindai bukan milik sesi praktikum ini.',
+          });
+          return;
+        }
+        scannedCode = parsed.code || session.sessionCode || '';
+      }
+    } catch {
+      // Fallback jika QR berisi kode teks biasa
+    }
+
+    setEnteredCode(scannedCode);
+    setQrVerified(true);
+
+    // Langsung proses presensi otomatis jika lokasi memenuhi syarat
+    setSubmitting(true);
+    let currentLoc = locationState;
+    if (!currentLoc || !currentLoc.ok) {
+      currentLoc = await getDeviceLocation();
+      setLocationState(currentLoc);
+      setLocationLoading(false);
+    }
+
+    const coords = currentLoc.ok
+      ? { latitude: currentLoc.latitude, longitude: currentLoc.longitude }
+      : null;
+
+    const result = await submitAttendance(
+      session.id,
+      'Hadir via Scan QR',
+      scannedCode,
+      coords
+    );
+    setSubmitting(false);
+    setFeedbackModal({
+      visible: true,
+      success: result.ok,
+      message: result.message,
+    });
+  };
 
   const handleCheckIn = async () => {
     setSubmitting(true);
@@ -307,17 +447,44 @@ export default function CheckInScreen() {
           <Text style={styles.sectionTitle}>Pencatatan Kehadiran</Text>
 
           {existingRecord ? (
-            <View style={styles.checkedInBox}>
+            <View
+              style={[
+                styles.checkedInBox,
+                existingRecord.punctualityStatus === 'terlambat' &&
+                  styles.checkedInLateBox,
+              ]}>
               <Ionicons
-                name="checkmark-circle"
+                name={
+                  existingRecord.punctualityStatus === 'terlambat'
+                    ? 'time'
+                    : 'checkmark-circle'
+                }
                 size={26}
-                color={LabColors.success}
+                color={
+                  existingRecord.punctualityStatus === 'terlambat'
+                    ? LabColors.warning
+                    : LabColors.success
+                }
               />
               <View style={styles.locTextWrap}>
-                <Text style={styles.checkedInTitle}>
-                  Presensi Sudah Tercatat
+                <Text
+                  style={[
+                    styles.checkedInTitle,
+                    existingRecord.punctualityStatus === 'terlambat' && {
+                      color: LabColors.warning,
+                    },
+                  ]}>
+                  {existingRecord.punctualityStatus === 'terlambat'
+                    ? `Presensi Tercatat (Terlambat ${existingRecord.lateMinutes} Menit)`
+                    : 'Presensi Sudah Tercatat (Tepat Waktu)'}
                 </Text>
-                <Text style={styles.checkedInMeta}>
+                <Text
+                  style={[
+                    styles.checkedInMeta,
+                    existingRecord.punctualityStatus === 'terlambat' && {
+                      color: LabColors.warning,
+                    },
+                  ]}>
                   Waktu: {existingRecord.recordedAt}
                   {typeof existingRecord.distanceMeters === 'number'
                     ? ` • Jarak ${existingRecord.distanceMeters} m`
@@ -379,21 +546,49 @@ export default function CheckInScreen() {
                 style={styles.textInput}
               />
 
-              {Boolean(session.sessionCode) && (
-                <>
-                  <Text style={styles.formLabel}>
-                    Kode Sesi (Opsional • Kode aktif: {session.sessionCode})
-                  </Text>
+              <>
+                <Text style={styles.formLabel}>
+                  Kode Sesi / QR Code
+                  {session.sessionCode
+                    ? ` (Kode aktif: ${session.sessionCode})`
+                    : ''}
+                </Text>
+                <View style={styles.codeRow}>
                   <TextInput
                     value={enteredCode}
-                    onChangeText={setEnteredCode}
+                    onChangeText={(val) => {
+                      setEnteredCode(val);
+                      setQrVerified(false);
+                    }}
                     autoCapitalize="characters"
-                    placeholder={`Masukkan ${session.sessionCode} atau kosongkan`}
+                    placeholder={
+                      session.sessionCode
+                        ? `Masukkan ${session.sessionCode} atau scan QR`
+                        : 'Scan QR Code dari asisten'
+                    }
                     placeholderTextColor={LabColors.textMuted}
-                    style={styles.textInput}
+                    style={[styles.textInput, { flex: 1 }]}
                   />
-                </>
-              )}
+                  <Pressable
+                    onPress={handleOpenScanner}
+                    style={styles.scanQrBtn}>
+                    <Ionicons name="qr-code" size={18} color="#FFFFFF" />
+                    <Text style={styles.scanQrBtnText}>Scan QR</Text>
+                  </Pressable>
+                </View>
+                {qrVerified && (
+                  <View style={styles.qrVerifiedPill}>
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={14}
+                      color={LabColors.success}
+                    />
+                    <Text style={styles.qrVerifiedText}>
+                      QR Code Sesi Terverifikasi
+                    </Text>
+                  </View>
+                )}
+              </>
 
               <Pressable
                 onPress={handleCheckIn}
@@ -422,6 +617,38 @@ export default function CheckInScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Modal Scanner QR Code */}
+      <Modal
+        animationType="slide"
+        visible={scannerVisible}
+        onRequestClose={() => setScannerVisible(false)}>
+        <View style={styles.scannerScreen}>
+          <View style={styles.scannerHeader}>
+            <Text style={styles.scannerTitle}>Scan QR Code Sesi</Text>
+            <Pressable
+              onPress={() => setScannerVisible(false)}
+              style={styles.scannerCloseBtn}>
+              <Ionicons name="close" size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+          <CameraView
+            style={styles.cameraView}
+            facing="back"
+            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+            onBarcodeScanned={
+              scannerVisible
+                ? ({ data }) => handleBarcodeScanned(data)
+                : undefined
+            }
+          />
+          <View style={styles.scannerFooter}>
+            <Text style={styles.scannerHint}>
+              Arahkan kamera ke QR Code yang ditampilkan oleh Asprak/Aslab.
+            </Text>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         animationType="fade"
@@ -647,6 +874,9 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 12,
   },
+  checkedInLateBox: {
+    backgroundColor: LabColors.warningBg,
+  },
   checkedInTitle: {
     fontSize: 15,
     fontWeight: '800',
@@ -771,5 +1001,73 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     marginTop: 4,
+  },
+  codeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  scanQrBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: LabColors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 10,
+  },
+  scanQrBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  qrVerifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: LabColors.successBg,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    alignSelf: 'flex-start',
+  },
+  qrVerifiedText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: LabColors.success,
+  },
+  scannerScreen: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+  },
+  scannerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 52,
+    paddingBottom: 16,
+  },
+  scannerTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  scannerCloseBtn: {
+    padding: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  cameraView: {
+    flex: 1,
+  },
+  scannerFooter: {
+    padding: 20,
+    alignItems: 'center',
+  },
+  scannerHint: {
+    fontSize: 13,
+    color: '#E2E8F0',
+    textAlign: 'center',
   },
 });

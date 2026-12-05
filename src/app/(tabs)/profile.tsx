@@ -25,7 +25,12 @@ export default function ProfileScreen() {
   const isAssistant = isAslab || isAsprak;
   const enrolledClasses = [
     ...classes
-      .filter((c) => c.studentUids.includes(currentUser.uid))
+      .filter((c) =>
+        isAsprak
+          ? (c.asprakUids ?? []).includes(currentUser.uid) ||
+            c.assistantUid === currentUser.uid
+          : c.studentUids.includes(currentUser.uid)
+      )
       .map((c) => c.name),
     ...labs
       .filter((l) =>
@@ -95,7 +100,7 @@ export default function ProfileScreen() {
             {!isAslab && (
               <View style={styles.infoRow}>
                 <Text style={styles.infoLabel}>
-                  {isAsprak ? 'Lab Tanggung Jawab' : 'Lab / Kelas Praktikum'}
+                  {isAsprak ? 'Kelas Tanggung Jawab' : 'Lab / Kelas Praktikum'}
                 </Text>
                 <Text style={styles.infoValue}>
                   {enrolledClasses.length > 0
@@ -145,7 +150,7 @@ export default function ProfileScreen() {
         <View style={styles.guideCard}>
           <View style={styles.guideHeader}>
             <Ionicons name="git-branch-outline" size={18} color={LabColors.primary} />
-            <Text style={styles.guideTitle}>Alur Demonstrasi Sprint 2</Text>
+            <Text style={styles.guideTitle}>Panduan Penggunaan LabSync</Text>
           </View>
           <Text style={styles.guideStep}>
             1. <Text style={styles.bold}>Alur Presensi Real-Time:</Text> Asisten

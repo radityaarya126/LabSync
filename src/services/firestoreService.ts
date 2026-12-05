@@ -69,6 +69,14 @@ function ensureDb() {
   return db;
 }
 
+function stripUndefined<T extends object>(obj: T): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(obj as Record<string, unknown>).filter(
+      ([, value]) => value !== undefined
+    )
+  );
+}
+
 // --- User Profile ---
 
 export async function createUserProfile(profile: UserProfile): Promise<void> {
@@ -198,10 +206,13 @@ export async function createLabLocation(
   data: Omit<LabLocation, 'id' | 'createdAt'>
 ): Promise<string> {
   const firestore = ensureDb();
-  const docRef = await addDoc(collection(firestore, 'labs'), {
-    ...data,
-    createdAt: Date.now(),
-  });
+  const docRef = await addDoc(
+    collection(firestore, 'labs'),
+    stripUndefined({
+      ...data,
+      createdAt: Date.now(),
+    })
+  );
   return docRef.id;
 }
 
@@ -210,7 +221,7 @@ export async function updateLabLocation(
   data: Partial<Omit<LabLocation, 'id' | 'createdAt'>>
 ): Promise<void> {
   const firestore = ensureDb();
-  await updateDoc(doc(firestore, 'labs', labId), data);
+  await updateDoc(doc(firestore, 'labs', labId), stripUndefined(data));
 }
 
 export async function deleteLabLocation(labId: string): Promise<void> {
@@ -243,11 +254,14 @@ export async function createPracticumSession(
   data: Omit<PracticumSession, 'id' | 'createdAt' | 'status'>
 ): Promise<string> {
   const firestore = ensureDb();
-  const docRef = await addDoc(collection(firestore, 'sessions'), {
-    ...data,
-    status: 'belum_dibuka',
-    createdAt: Date.now(),
-  });
+  const docRef = await addDoc(
+    collection(firestore, 'sessions'),
+    stripUndefined({
+      ...data,
+      status: 'belum_dibuka',
+      createdAt: Date.now(),
+    })
+  );
   return docRef.id;
 }
 
@@ -256,7 +270,7 @@ export async function updatePracticumSession(
   data: Partial<Omit<PracticumSession, 'id' | 'createdAt'>>
 ): Promise<void> {
   const firestore = ensureDb();
-  await updateDoc(doc(firestore, 'sessions', sessionId), data);
+  await updateDoc(doc(firestore, 'sessions', sessionId), stripUndefined(data));
 }
 
 export async function deletePracticumSession(sessionId: string): Promise<void> {
@@ -313,7 +327,7 @@ export async function createAttendanceRecord(
     createdAt: Date.now(),
   };
 
-  await setDoc(docRef, payload);
+  await setDoc(docRef, stripUndefined(payload));
   return payload;
 }
 
@@ -349,11 +363,14 @@ export async function createLeaveRequest(
   data: Omit<LeaveRequest, 'id' | 'createdAt' | 'status'>
 ): Promise<string> {
   const firestore = ensureDb();
-  const docRef = await addDoc(collection(firestore, 'leaveRequests'), {
-    ...data,
-    status: 'menunggu' as LeaveStatus,
-    createdAt: Date.now(),
-  });
+  const docRef = await addDoc(
+    collection(firestore, 'leaveRequests'),
+    stripUndefined({
+      ...data,
+      status: 'menunggu' as LeaveStatus,
+      createdAt: Date.now(),
+    })
+  );
   return docRef.id;
 }
 
@@ -419,7 +436,7 @@ export async function createFineRecord(
     createdAt: Date.now(),
   };
 
-  await setDoc(docRef, payload);
+  await setDoc(docRef, stripUndefined(payload));
   return payload;
 }
 

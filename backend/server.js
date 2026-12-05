@@ -8,7 +8,13 @@ const admin = require('firebase-admin');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
+
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+app.use('/uploads', express.static(UPLOADS_DIR));
 
 const PORT = Number(process.env.PORT || 4000);
 const MIDTRANS_SERVER_KEY = process.env.MIDTRANS_SERVER_KEY || '';
@@ -143,6 +149,63 @@ async function applyVerifiedPaymentStatus({
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'LabSync Midtrans Backend', firebaseAdmin: Boolean(db) });
+});
+
+app.post('/api/uploads', (req, res) => {
+  try {
+    const { filename, mimeType, base64Data } = req.body || {};
+    if (!filename || !base64Data) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Nama file dan data base64 wajib dikirim.',
+      });
+    }
+
+    const cleanedBase64 = String(base64Data).replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(cleanedBase64, 'base64');
+    const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storedName = `${Date.now()}_${safeName}`;
+    const fullPath = path.join(UPLOADS_DIR, storedName);
+
+    fs.writeFileSync(fullPath, buffer);
+    return res.json({
+      ok: true,
+      urlPath: `/uploads/${storedName}`,
+      filename: safeName,
+      mimeType: mimeType || 'application/octet-stream',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      ok: false,
+      message: error.message || 'Gagal menyimpan lampiran.',
+    });
+  }
+});
+
+app.post('/api/ai/classify', (req, res) => {
+  const rawText = String(req.body?.text || req.body?.reason || '').toLowerCase();
+  if (!rawText.trim()) {
+    return res.status(400).json({ message: 'Teks alasan izin kosong.' });
+  }
+
+  let category = 'Keperluan Pribadi / Lainnya';
+  let confidence = 0.76;
+
+  if (/(sakit|demam|flu|batuk|rumah sakit|dokter|rawat|pusing|mual|cedera)/.test(rawText)) {
+    category = 'Kesehatan / Sakit';
+    confidence = 0.93;
+  } else if (/(lomba|kompetisi|seminar|kegiatan kampus|organisasi|himpunan|ukt|akademik|sidang|bimbingan)/.test(rawText)) {
+    category = 'Kegiatan Akademik / Kampus';
+    confidence = 0.89;
+  } else if (/(keluarga|meninggal|duka|nikah|orang tua|acara keluarga|pulang kampung|mudik)/.test(rawText)) {
+    category = 'Urusan Keluarga / Mendesak';
+    confidence = 0.87;
+  } else if (/(ban bocor|macet|hujan|banjir|transportasi|kendaraan|motor|mogok|kereta)/.test(rawText)) {
+    category = 'Kendala Transportasi / Cuaca';
+    confidence = 0.85;
+  }
+
+  return res.json({ category, confidence });
 });
 
 app.post('/api/midtrans/create-transaction', async (req, res) => {
@@ -313,10 +376,17 @@ app.get('/api/midtrans/status/:orderId', async (req, res) => {
       paymentType: data.payment_type,
     });
 
+    const qrisImageUrl =
+      data.payment_type === 'qris' && data.transaction_id
+        ? `https://api.sandbox.midtrans.com/v2/qris/${data.transaction_id}/qr-code`
+        : undefined;
+
     return res.json({
       ok: true,
       orderId,
       midtransStatus: data.transaction_status,
+      paymentType: data.payment_type,
+      qrisImageUrl,
       ...result,
     });
   } catch (error) {

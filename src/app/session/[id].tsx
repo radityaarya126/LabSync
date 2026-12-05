@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
 
 import { RoleHeaderBar } from '@/components/RoleHeaderBar';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -33,6 +34,7 @@ export default function SessionDetailScreen() {
 
   const [openModalVisible, setOpenModalVisible] = useState(false);
   const [closeModalVisible, setCloseModalVisible] = useState(false);
+  const [qrModalVisible, setQrModalVisible] = useState(false);
   const [sessionCodeInput, setSessionCodeInput] = useState('LAB-01');
   const [busyAction, setBusyAction] = useState(false);
 
@@ -211,22 +213,37 @@ export default function SessionDetailScreen() {
               )}
 
               {session.status === 'dibuka' && (
-                <Pressable
-                  onPress={() => setCloseModalVisible(true)}
-                  style={({ pressed }) => [
-                    styles.primaryBtn,
-                    { backgroundColor: LabColors.danger },
-                    pressed && styles.pressed,
-                  ]}>
-                  <Ionicons
-                    name="lock-closed-outline"
-                    size={18}
-                    color="#FFFFFF"
-                  />
-                  <Text style={styles.primaryBtnText}>
-                    Tutup Sesi Praktikum
-                  </Text>
-                </Pressable>
+                <View style={styles.assistantOpenActions}>
+                  <Pressable
+                    onPress={() => setQrModalVisible(true)}
+                    style={({ pressed }) => [
+                      styles.primaryBtn,
+                      { backgroundColor: LabColors.primary },
+                      pressed && styles.pressed,
+                    ]}>
+                    <Ionicons name="qr-code-outline" size={18} color="#FFFFFF" />
+                    <Text style={styles.primaryBtnText}>
+                      Tampilkan QR Code Presensi
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setCloseModalVisible(true)}
+                    style={({ pressed }) => [
+                      styles.primaryBtn,
+                      { backgroundColor: LabColors.danger },
+                      pressed && styles.pressed,
+                    ]}>
+                    <Ionicons
+                      name="lock-closed-outline"
+                      size={18}
+                      color="#FFFFFF"
+                    />
+                    <Text style={styles.primaryBtnText}>
+                      Tutup Sesi Praktikum
+                    </Text>
+                  </Pressable>
+                </View>
               )}
 
               {session.status === 'ditutup' && (
@@ -498,6 +515,47 @@ export default function SessionDetailScreen() {
         </View>
       </Modal>
 
+      {/* Modal QR Code Presensi (Asprak/Aslab) */}
+      <Modal
+        animationType="fade"
+        transparent
+        visible={qrModalVisible}
+        onRequestClose={() => setQrModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalBox}>
+            <Text style={[styles.modalTitle, { textAlign: 'center' }]}>
+              QR Code Presensi Sesi
+            </Text>
+            <Text style={[styles.modalDesc, { textAlign: 'center' }]}>
+              {session.courseName} ({session.className}) • Kode:{' '}
+              {session.sessionCode || 'LAB-01'}
+            </Text>
+            <View style={styles.qrWrapper}>
+              <QRCode
+                value={JSON.stringify({
+                  app: 'labsync',
+                  sessionId: session.id,
+                  code: session.sessionCode || 'LAB-01',
+                })}
+                size={200}
+              />
+            </View>
+            <Text style={styles.qrHint}>
+              Praktikan dapat memindai QR ini melalui halaman Presensi (tetap
+              memerlukan validasi radius GPS).
+            </Text>
+            <Pressable
+              onPress={() => setQrModalVisible(false)}
+              style={[
+                styles.confirmBtn,
+                { backgroundColor: LabColors.primary },
+              ]}>
+              <Text style={styles.confirmBtnText}>Tutup QR Code</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       {/* Modal Feedback */}
       <Modal
         animationType="fade"
@@ -654,6 +712,22 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  assistantOpenActions: {
+    gap: 8,
+  },
+  qrWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+  },
+  qrHint: {
+    fontSize: 11,
+    color: LabColors.textMuted,
+    textAlign: 'center',
+    lineHeight: 16,
   },
   closedBanner: {
     flexDirection: 'row',

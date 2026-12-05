@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -17,7 +18,7 @@ import { RoleHeaderBar } from '@/components/RoleHeaderBar';
 import { StatusBadge } from '@/components/StatusBadge';
 import { LabColors } from '@/constants/labsyncTheme';
 import { useLabSync } from '@/context/LabSyncContext';
-import { PracticumSession, SessionStatus } from '@/types/labsync';
+import { LabClass, PracticumSession, SessionStatus } from '@/types/labsync';
 
 type FilterOption = 'semua' | SessionStatus;
 
@@ -36,8 +37,10 @@ export default function ScheduleScreen() {
     labs,
     classes,
     students,
+    aspraks,
     sessions,
     addClass,
+    editClass,
     removeClass,
     addSession,
     editSession,
@@ -59,10 +62,14 @@ export default function ScheduleScreen() {
   const [courseName, setCourseName] = useState('');
   const [moduleTitle, setModuleTitle] = useState('');
   const [className, setClassName] = useState('PPK A1');
+  const [selectedClassId, setSelectedClassId] = useState('');
   const [scheduleDate, setScheduleDate] = useState('Hari Ini');
-  const [timeRange, setTimeRange] = useState('08:00 - 10:30 WIB');
+  const [startTime, setStartTime] = useState('08.00');
+  const [endTime, setEndTime] = useState('10.30');
   const [room, setRoom] = useState('Lab Mobile (R.302)');
   const [selectedLabId, setSelectedLabId] = useState<string>('');
+  const [sessionGraceMinutes, setSessionGraceMinutes] = useState('15');
+  const [sessionFineAmount, setSessionFineAmount] = useState('10000');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -73,11 +80,24 @@ export default function ScheduleScreen() {
 
   // Modal Kelola Kelas (Asisten)
   const [classModalVisible, setClassModalVisible] = useState(false);
+  const [editingClass, setEditingClass] = useState<LabClass | null>(null);
   const [newClassName, setNewClassName] = useState('');
   const [newClassCourse, setNewClassCourse] = useState('');
+  const [newClassLabId, setNewClassLabId] = useState('');
   const [newClassRoom, setNewClassRoom] = useState('');
+  const [newClassGrace, setNewClassGrace] = useState('15');
+  const [newClassFine, setNewClassFine] = useState('10000');
+  const [selectedClassAsprakUids, setSelectedClassAsprakUids] = useState<
+    string[]
+  >([]);
   const [selectedStudentUids, setSelectedStudentUids] = useState<string[]>([]);
   const [classFormError, setClassFormError] = useState<string | null>(null);
+
+  // Scanner QR Langsung untuk Praktikan
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const scanLockRef = useRef(false);
+  const [scanErrorModal, setScanErrorModal] = useState<string | null>(null);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
   if (!currentUser) return null;
 
@@ -91,6 +111,15 @@ export default function ScheduleScreen() {
   const enrolledClassNames = new Set(
     classes
       .filter((c) => c.studentUids.includes(currentUser.uid))
+      .map((c) => c.name.toLowerCase())
+  );
+  const assignedAsprakClassNames = new Set(
+    classes
+      .filter(
+        (c) =>
+          (c.asprakUids ?? []).includes(currentUser.uid) ||
+          c.assistantUid === currentUser.uid
+      )
       .map((c) => c.name.toLowerCase())
   );
   const assignedLabIds = new Set(
@@ -116,7 +145,8 @@ export default function ScheduleScreen() {
 
     const matchesAsprakScope =
       !isAsprak ||
-      assignedLabIds.size === 0 ||
+      (assignedAsprakClassNames.size === 0 && assignedLabIds.size === 0) ||
+      assignedAsprakClassNames.has(session.className.toLowerCase()) ||
       (session.labId ? assignedLabIds.has(session.labId) : false) ||
       session.assistantUid === currentUser.uid;
 
@@ -130,64 +160,170 @@ export default function ScheduleScreen() {
     return matchesStatus && matchesQuery && matchesStudentClass && matchesAsprakScope;
   });
 
+  const availableClassesForUser = isAsprak
+    ? classes.filter(
+        (c) =>
+          (c.asprakUids ?? []).includes(currentUser.uid) ||
+          c.assistantUid === currentUser.uid
+      )
+    : classes;
+
+  const formatAndValidateTimeInput = (raw: string): string => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    if (digits.length === 0) return '';
+
+    if (digits.length >= 2) {
+      const hh = Number(digits.slice(0, 2));
+      if (hh > 24) return '';
+    }
+
+    if (digits.length >= 3) {
+      const mTens = Number(digits[2]);
+      if (mTens > 5) return '';
+      const hh = Number(digits.slice(0, 2));
+      if (hh === 24 && mTens > 0) return '';
+    }
+
+    if (digits.length === 4) {
+      const hh = Number(digits.slice(0, 2));
+      const mm = Number(digits.slice(2, 4));
+      if (hh === 24 && mm > 0) return '';
+      if (mm > 59) return '';
+    }
+
+    if (digits.length <= 2) return digits;
+    return `${digits.slice(0, 2)}.${digits.slice(2)}`;
+  };
+
+  const applyClassPreset = (clsId: string) => {
+    setSelectedClassId(clsId);
+    const chosenClass = classes.find((c) => c.id === clsId);
+    if (!chosenClass) return;
+    setCourseName(chosenClass.courseName);
+    setClassName(chosenClass.name);
+    if (chosenClass.labId) {
+      setSelectedLabId(chosenClass.labId);
+    }
+    setRoom(chosenClass.labRoom);
+    const linkedLab = labs.find((l) => l.id === chosenClass.labId);
+    setSessionGraceMinutes(
+      String(
+        chosenClass.gracePeriodMinutes ?? linkedLab?.gracePeriodMinutes ?? 15
+      )
+    );
+    setSessionFineAmount(
+      String(chosenClass.fineAmount ?? linkedLab?.fineAmount ?? 10000)
+    );
+  };
+
   const openCreateSessionModal = () => {
     setEditingSession(null);
-    setCourseName('');
     setModuleTitle('');
-    setClassName('PPK A1');
     setScheduleDate('Hari Ini');
-    setTimeRange('08:00 - 10:30 WIB');
-    const firstLab = labs[0];
-    setSelectedLabId(firstLab?.id ?? '');
-    setRoom(firstLab?.name ?? 'Lab Mobile (R.302)');
+    setStartTime('08.00');
+    setEndTime('10.30');
+    const firstClass = availableClassesForUser[0] ?? classes[0];
+    if (firstClass) {
+      setSelectedClassId(firstClass.id);
+      setCourseName(firstClass.courseName);
+      setClassName(firstClass.name);
+      setSelectedLabId(firstClass.labId ?? labs[0]?.id ?? '');
+      setRoom(firstClass.labRoom);
+      const linkedLab = labs.find((l) => l.id === firstClass.labId);
+      setSessionGraceMinutes(
+        String(
+          firstClass.gracePeriodMinutes ?? linkedLab?.gracePeriodMinutes ?? 15
+        )
+      );
+      setSessionFineAmount(
+        String(firstClass.fineAmount ?? linkedLab?.fineAmount ?? 10000)
+      );
+    } else {
+      setSelectedClassId('');
+      setCourseName('');
+      setClassName('PPK A1');
+      const firstLab = labs[0];
+      setSelectedLabId(firstLab?.id ?? '');
+      setRoom(firstLab?.name ?? 'Lab Mobile (R.302)');
+      setSessionGraceMinutes(String(firstLab?.gracePeriodMinutes ?? 15));
+      setSessionFineAmount(String(firstLab?.fineAmount ?? 10000));
+    }
     setFormError(null);
     setSessionModalVisible(true);
   };
 
   const openEditSessionModal = (session: PracticumSession) => {
     setEditingSession(session);
+    setSelectedClassId(session.classId ?? '');
     setCourseName(session.courseName);
     setModuleTitle(session.moduleTitle);
     setClassName(session.className);
     setScheduleDate(session.scheduleDate);
-    setTimeRange(session.timeRange);
+    const cleanedRange = session.timeRange.replace(/\s*WIB\s*$/i, '').trim();
+    const parts = cleanedRange.split('-').map((p) => p.trim());
+    setStartTime(parts[0] || '08.00');
+    setEndTime(parts[1] || '10.30');
     setSelectedLabId(session.labId ?? '');
     setRoom(session.room);
+    setSessionGraceMinutes(String(session.gracePeriodMinutes ?? 15));
+    setSessionFineAmount(String(session.fineAmount ?? 10000));
     setFormError(null);
     setSessionModalVisible(true);
   };
 
   const handleSaveSession = async () => {
     setFormError(null);
+    const timePattern = /^\d{2}\.\d{2}$/;
+    const sTime = startTime.trim().replace(':', '.');
+    const eTime = endTime.trim().replace(':', '.');
+
     if (
       !courseName.trim() ||
       !moduleTitle.trim() ||
       !className.trim() ||
       !scheduleDate.trim() ||
-      !timeRange.trim() ||
+      !sTime ||
+      !eTime ||
       !room.trim()
     ) {
       setFormError('Semua kolom jadwal sesi wajib diisi.');
       return;
     }
 
+    const isValidTime = (val: string) => {
+      if (!timePattern.test(val)) return false;
+      const [hh, mm] = val.split('.').map(Number);
+      if (hh > 24 || mm > 59) return false;
+      if (hh === 24 && mm > 0) return false;
+      return true;
+    };
+
+    if (!isValidTime(sTime) || !isValidTime(eTime)) {
+      setFormError('Jam harus antara 00.00 sampai 24.00.');
+      return;
+    }
+
     setSaving(true);
     const chosenLab = labs.find((l) => l.id === selectedLabId);
+    const parsedGrace = Math.max(0, Math.round(Number(sessionGraceMinutes) || 0));
+    const parsedFine = Math.max(0, Math.round(Number(sessionFineAmount) || 0));
+
     const payload = {
+      ...(selectedClassId ? { classId: selectedClassId } : {}),
       courseName: courseName.trim(),
       moduleTitle: moduleTitle.trim(),
       className: className.trim().toUpperCase(),
       scheduleDate: scheduleDate.trim(),
-      timeRange: timeRange.trim(),
+      timeRange: `${sTime} - ${eTime} WIB`,
       room: room.trim(),
+      gracePeriodMinutes: parsedGrace,
+      fineAmount: parsedFine,
       ...(chosenLab
         ? {
             labId: chosenLab.id,
             latitude: chosenLab.latitude,
             longitude: chosenLab.longitude,
             radiusMeters: chosenLab.radiusMeters,
-            gracePeriodMinutes: chosenLab.gracePeriodMinutes,
-            fineAmount: chosenLab.fineAmount,
           }
         : {}),
     };
@@ -210,34 +346,153 @@ export default function ScheduleScreen() {
     setDeleteTarget(null);
   };
 
-  const handleCreateClass = async () => {
+  const resetClassForm = () => {
+    setEditingClass(null);
+    setNewClassName('');
+    setNewClassCourse('');
+    setNewClassLabId('');
+    setNewClassRoom('');
+    setNewClassGrace('15');
+    setNewClassFine('10000');
+    setSelectedClassAsprakUids([]);
+    setSelectedStudentUids([]);
+    setClassFormError(null);
+  };
+
+  const openEditClassForm = (cls: LabClass) => {
+    setEditingClass(cls);
+    setNewClassName(cls.name);
+    setNewClassCourse(cls.courseName);
+    setNewClassLabId(cls.labId ?? '');
+    setNewClassRoom(cls.labRoom);
+    setNewClassGrace(String(cls.gracePeriodMinutes ?? 15));
+    setNewClassFine(String(cls.fineAmount ?? 10000));
+    setSelectedClassAsprakUids(cls.asprakUids ?? []);
+    setSelectedStudentUids(cls.studentUids ?? []);
+    setClassFormError(null);
+  };
+
+  const handleSaveClass = async () => {
     setClassFormError(null);
     if (!newClassName.trim() || !newClassCourse.trim() || !newClassRoom.trim()) {
       setClassFormError('Nama kelas, mata kuliah, dan ruang lab wajib diisi.');
       return;
     }
+    const parsedGrace = Math.max(0, Math.round(Number(newClassGrace) || 0));
+    const parsedFine = Math.max(0, Math.round(Number(newClassFine) || 0));
+
     setSaving(true);
-    const result = await addClass({
+    const payload = {
       name: newClassName.trim().toUpperCase(),
       courseName: newClassCourse.trim(),
+      labId: newClassLabId || undefined,
       labRoom: newClassRoom.trim(),
+      gracePeriodMinutes: parsedGrace,
+      fineAmount: parsedFine,
+      asprakUids: selectedClassAsprakUids,
       studentUids: selectedStudentUids,
-    });
+    };
+
+    const result = editingClass
+      ? await editClass(editingClass.id, payload)
+      : await addClass(payload);
     setSaving(false);
 
     if (!result.ok) {
       setClassFormError(result.message);
       return;
     }
-    setNewClassName('');
-    setNewClassCourse('');
-    setNewClassRoom('');
-    setSelectedStudentUids([]);
+    resetClassForm();
+  };
+
+  const toggleAsprakInNewClass = (uid: string) => {
+    setSelectedClassAsprakUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
   };
 
   const toggleStudentInNewClass = (uid: string) => {
     setSelectedStudentUids((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
+
+  const handleOpenQuickScanner = async () => {
+    scanLockRef.current = false;
+    if (!cameraPermission?.granted) {
+      const res = await requestCameraPermission();
+      if (!res.granted) {
+        setScanErrorModal(
+          'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan untuk memindai QR Code presensi.'
+        );
+        return;
+      }
+    }
+    setScannerVisible(true);
+  };
+
+  const handleQuickBarcodeScanned = (rawData: string) => {
+    if (scanLockRef.current) return;
+    scanLockRef.current = true;
+    setScannerVisible(false);
+
+    try {
+      const parsed = JSON.parse(rawData) as {
+        app?: string;
+        sessionId?: string;
+        code?: string;
+      };
+      if (parsed.app === 'labsync' && parsed.sessionId) {
+        const target = sessions.find((s) => s.id === parsed.sessionId);
+        if (!target) {
+          setScanErrorModal('Sesi praktikum dari QR Code tidak ditemukan.');
+          return;
+        }
+        const already = hasStudentCheckedIn(target.id, currentUser.uid);
+        if (already) {
+          setScanErrorModal(
+            `Anda sudah absen pada sesi ${target.courseName} (${target.className}) pukul ${already.recordedAt}.`
+          );
+          return;
+        }
+        const codeParam = encodeURIComponent(
+          parsed.code || target.sessionCode || ''
+        );
+        router.push(
+          `/checkin/${target.id}?qrCode=${codeParam}&autoSubmit=1` as Parameters<
+            typeof router.push
+          >[0]
+        );
+        return;
+      }
+    } catch {
+      // Fallback: jika QR berisi kode sesi biasa, cari sesi dibuka dengan kode tersebut
+    }
+
+    const codeUpper = rawData.trim().toUpperCase();
+    const matchedOpen = sessions.find(
+      (s) =>
+        s.status === 'dibuka' &&
+        s.sessionCode?.toUpperCase() === codeUpper
+    );
+    if (matchedOpen) {
+      const already = hasStudentCheckedIn(matchedOpen.id, currentUser.uid);
+      if (already) {
+        setScanErrorModal(
+          `Anda sudah absen pada sesi ${matchedOpen.courseName} (${matchedOpen.className}) pukul ${already.recordedAt}.`
+        );
+        return;
+      }
+      router.push(
+        `/checkin/${matchedOpen.id}?qrCode=${encodeURIComponent(
+          codeUpper
+        )}&autoSubmit=1` as Parameters<typeof router.push>[0]
+      );
+      return;
+    }
+
+    setScanErrorModal(
+      'QR Code tidak valid atau tidak cocok dengan sesi praktikum yang sedang dibuka.'
     );
   };
 
@@ -310,33 +565,47 @@ export default function ScheduleScreen() {
             )}
           </View>
         ) : (
-          <View style={styles.studentScopeRow}>
-            <Pressable
-              onPress={() => setOnlyMyClass(false)}
-              style={[
-                styles.scopeChip,
-                !onlyMyClass && styles.scopeChipActive,
-              ]}>
-              <Text
+          <View style={styles.studentTopActions}>
+            <View style={styles.studentScopeRow}>
+              <Pressable
+                onPress={() => setOnlyMyClass(false)}
                 style={[
-                  styles.scopeChipText,
-                  !onlyMyClass && styles.scopeChipTextActive,
+                  styles.scopeChip,
+                  !onlyMyClass && styles.scopeChipActive,
                 ]}>
-                Semua Kelas
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setOnlyMyClass(true)}
-              style={[
-                styles.scopeChip,
-                onlyMyClass && styles.scopeChipActive,
-              ]}>
-              <Text
+                <Text
+                  style={[
+                    styles.scopeChipText,
+                    !onlyMyClass && styles.scopeChipTextActive,
+                  ]}>
+                  Semua Kelas
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setOnlyMyClass(true)}
                 style={[
-                  styles.scopeChipText,
-                  onlyMyClass && styles.scopeChipTextActive,
+                  styles.scopeChip,
+                  onlyMyClass && styles.scopeChipActive,
                 ]}>
-                Kelas Terdaftar ({enrolledClassNames.size})
+                <Text
+                  style={[
+                    styles.scopeChipText,
+                    onlyMyClass && styles.scopeChipTextActive,
+                  ]}>
+                  Kelas Terdaftar ({enrolledClassNames.size})
+                </Text>
+              </Pressable>
+            </View>
+
+            <Pressable
+              onPress={handleOpenQuickScanner}
+              style={({ pressed }) => [
+                styles.quickScanBtn,
+                pressed && styles.pressed,
+              ]}>
+              <Ionicons name="camera" size={18} color="#FFFFFF" />
+              <Text style={styles.quickScanBtnText}>
+                Scan QR Presensi
               </Text>
             </Pressable>
           </View>
@@ -615,6 +884,37 @@ export default function ScheduleScreen() {
                   <Text style={styles.formErrorText}>{formError}</Text>
                 )}
 
+                {classes.length > 0 && (
+                  <>
+                    <Text style={styles.inputLabel}>Pilih Kelas Praktikum</Text>
+                    <View style={styles.studentChipWrap}>
+                      {(availableClassesForUser.length > 0
+                        ? availableClassesForUser
+                        : classes
+                      ).map((cls) => {
+                        const chosen = selectedClassId === cls.id;
+                        return (
+                          <Pressable
+                            key={cls.id}
+                            onPress={() => applyClassPreset(cls.id)}
+                            style={[
+                              styles.studentChip,
+                              chosen && styles.studentChipActive,
+                            ]}>
+                            <Text
+                              style={[
+                                styles.studentChipText,
+                                chosen && styles.studentChipTextActive,
+                              ]}>
+                              {cls.name} — {cls.courseName}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <Text style={styles.inputLabel}>Nama Mata Praktikum</Text>
                 <TextInput
                   value={courseName}
@@ -653,19 +953,38 @@ export default function ScheduleScreen() {
                 />
 
                 <Text style={styles.inputLabel}>Waktu</Text>
-                <TextInput
-                  value={timeRange}
-                  onChangeText={setTimeRange}
-                  placeholder="Contoh: 08:00 - 10:30 WIB"
-                  placeholderTextColor={LabColors.textMuted}
-                  style={styles.input}
-                />
+                <View style={styles.timeRow}>
+                  <TextInput
+                    value={startTime}
+                    onChangeText={(val) =>
+                      setStartTime(formatAndValidateTimeInput(val))
+                    }
+                    keyboardType="numeric"
+                    maxLength={5}
+                    placeholder="08.00"
+                    placeholderTextColor={LabColors.textMuted}
+                    style={[styles.input, styles.timeInput]}
+                  />
+                  <Text style={styles.timeSeparator}>-</Text>
+                  <TextInput
+                    value={endTime}
+                    onChangeText={(val) =>
+                      setEndTime(formatAndValidateTimeInput(val))
+                    }
+                    keyboardType="numeric"
+                    maxLength={5}
+                    placeholder="10.30"
+                    placeholderTextColor={LabColors.textMuted}
+                    style={[styles.input, styles.timeInput]}
+                  />
+                  <View style={styles.wibBadge}>
+                    <Text style={styles.wibText}>WIB</Text>
+                  </View>
+                </View>
 
                 {labs.length > 0 && (
                   <>
-                    <Text style={styles.inputLabel}>
-                      Pilih Lokasi Laboratorium (untuk Validasi GPS)
-                    </Text>
+                    <Text style={styles.inputLabel}>Lokasi Laboratorium</Text>
                     <View style={styles.studentChipWrap}>
                       {labs.map((lab) => {
                         const chosen = selectedLabId === lab.id;
@@ -702,6 +1021,33 @@ export default function ScheduleScreen() {
                   placeholderTextColor={LabColors.textMuted}
                   style={styles.input}
                 />
+
+                <View style={styles.timeRow}>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.inputLabel}>
+                      Toleransi Terlambat (menit)
+                    </Text>
+                    <TextInput
+                      value={sessionGraceMinutes}
+                      onChangeText={setSessionGraceMinutes}
+                      keyboardType="numeric"
+                      placeholder="15"
+                      placeholderTextColor={LabColors.textMuted}
+                      style={styles.input}
+                    />
+                  </View>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.inputLabel}>Denda Terlambat (Rp)</Text>
+                    <TextInput
+                      value={sessionFineAmount}
+                      onChangeText={setSessionFineAmount}
+                      keyboardType="numeric"
+                      placeholder="10000"
+                      placeholderTextColor={LabColors.textMuted}
+                      style={styles.input}
+                    />
+                  </View>
+                </View>
 
                 <Pressable
                   onPress={handleSaveSession}
@@ -771,7 +1117,18 @@ export default function ScheduleScreen() {
                   <Text style={styles.formErrorText}>{classFormError}</Text>
                 )}
 
-                <Text style={styles.sectionMiniTitle}>Tambah Kelas Baru</Text>
+                <View style={styles.classFormHeaderRow}>
+                  <Text style={styles.sectionMiniTitle}>
+                    {editingClass
+                      ? `Ubah Kelas (${editingClass.name})`
+                      : 'Tambah Kelas Baru'}
+                  </Text>
+                  {editingClass && (
+                    <Pressable onPress={resetClassForm}>
+                      <Text style={styles.cancelEditText}>Batal Ubah</Text>
+                    </Pressable>
+                  )}
+                </View>
                 <TextInput
                   value={newClassName}
                   onChangeText={setNewClassName}
@@ -787,13 +1144,105 @@ export default function ScheduleScreen() {
                   placeholderTextColor={LabColors.textMuted}
                   style={styles.input}
                 />
+
+                {labs.length > 0 && (
+                  <>
+                    <Text style={styles.inputLabel}>
+                      Pilih Laboratorium Tempat Pelaksanaan
+                    </Text>
+                    <View style={styles.studentChipWrap}>
+                      {labs.map((lab) => {
+                        const chosen = newClassLabId === lab.id;
+                        return (
+                          <Pressable
+                            key={lab.id}
+                            onPress={() => {
+                              setNewClassLabId(lab.id);
+                              setNewClassRoom(lab.name);
+                            }}
+                            style={[
+                              styles.studentChip,
+                              chosen && styles.studentChipActive,
+                            ]}>
+                            <Text
+                              style={[
+                                styles.studentChipText,
+                                chosen && styles.studentChipTextActive,
+                              ]}>
+                              {lab.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <TextInput
                   value={newClassRoom}
                   onChangeText={setNewClassRoom}
-                  placeholder="Ruang Lab"
+                  placeholder="Ruang Lab (otomatis terisi jika pilih lab di atas)"
                   placeholderTextColor={LabColors.textMuted}
                   style={styles.input}
                 />
+
+                <View style={styles.timeRow}>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.inputLabel}>
+                      Toleransi Terlambat (menit)
+                    </Text>
+                    <TextInput
+                      value={newClassGrace}
+                      onChangeText={setNewClassGrace}
+                      keyboardType="numeric"
+                      placeholder="15"
+                      placeholderTextColor={LabColors.textMuted}
+                      style={styles.input}
+                    />
+                  </View>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.inputLabel}>Nominal Denda (Rp)</Text>
+                    <TextInput
+                      value={newClassFine}
+                      onChangeText={setNewClassFine}
+                      keyboardType="numeric"
+                      placeholder="10000"
+                      placeholderTextColor={LabColors.textMuted}
+                      style={styles.input}
+                    />
+                  </View>
+                </View>
+
+                {aspraks.length > 0 && (
+                  <>
+                    <Text style={styles.inputLabel}>
+                      Penanggung Jawab Asprak ({selectedClassAsprakUids.length}{' '}
+                      dipilih)
+                    </Text>
+                    <View style={styles.studentChipWrap}>
+                      {aspraks.map((asp) => {
+                        const chosen = selectedClassAsprakUids.includes(asp.uid);
+                        return (
+                          <Pressable
+                            key={asp.uid}
+                            onPress={() => toggleAsprakInNewClass(asp.uid)}
+                            style={[
+                              styles.studentChip,
+                              chosen && styles.studentChipActive,
+                            ]}>
+                            <Text
+                              style={[
+                                styles.studentChipText,
+                                chosen && styles.studentChipTextActive,
+                              ]}>
+                              {asp.name} ({asp.identifier})
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
 
                 {students.length > 0 && (
                   <>
@@ -826,10 +1275,12 @@ export default function ScheduleScreen() {
                 )}
 
                 <Pressable
-                  onPress={handleCreateClass}
+                  onPress={handleSaveClass}
                   disabled={saving}
                   style={styles.saveModalBtn}>
-                  <Text style={styles.saveModalBtnText}>Tambah Kelas</Text>
+                  <Text style={styles.saveModalBtnText}>
+                    {editingClass ? 'Simpan Perubahan Kelas' : 'Tambah Kelas'}
+                  </Text>
                 </Pressable>
 
                 <Text style={[styles.sectionMiniTitle, { marginTop: 10 }]}>
@@ -840,28 +1291,110 @@ export default function ScheduleScreen() {
                     Belum ada data kelas di Firestore.
                   </Text>
                 ) : (
-                  classes.map((cls) => (
-                    <View key={cls.id} style={styles.classItemCard}>
-                      <View style={styles.classItemInfo}>
-                        <Text style={styles.classItemTitle}>
-                          {cls.name} — {cls.courseName}
-                        </Text>
-                        <Text style={styles.classItemMeta}>
-                          {cls.labRoom} • {cls.studentUids.length} peserta
-                        </Text>
+                  classes.map((cls) => {
+                    const asprakNames = aspraks
+                      .filter((a) => (cls.asprakUids ?? []).includes(a.uid))
+                      .map((a) => a.name);
+                    return (
+                      <View key={cls.id} style={styles.classItemCard}>
+                        <View style={styles.classItemInfo}>
+                          <Text style={styles.classItemTitle}>
+                            {cls.name} — {cls.courseName}
+                          </Text>
+                          <Text style={styles.classItemMeta}>
+                            Lab: {cls.labRoom} • {cls.studentUids.length} peserta
+                          </Text>
+                          <Text style={styles.classItemMeta}>
+                            Toleransi {cls.gracePeriodMinutes ?? 15} menit •
+                            Denda Rp{' '}
+                            {(cls.fineAmount ?? 10000).toLocaleString('id-ID')}
+                          </Text>
+                          <Text style={styles.classItemMeta}>
+                            PJ Asprak:{' '}
+                            {asprakNames.length > 0
+                              ? asprakNames.join(', ')
+                              : 'Belum ditentukan'}
+                          </Text>
+                        </View>
+                        <View style={styles.crudIconRow}>
+                          <Pressable
+                            onPress={() => openEditClassForm(cls)}
+                            style={styles.iconActionBtn}>
+                            <Ionicons
+                              name="create-outline"
+                              size={16}
+                              color={LabColors.primary}
+                            />
+                          </Pressable>
+                          <Pressable
+                            onPress={() => removeClass(cls.id)}
+                            style={styles.iconActionBtnDanger}>
+                            <Ionicons
+                              name="trash-outline"
+                              size={16}
+                              color={LabColors.danger}
+                            />
+                          </Pressable>
+                        </View>
                       </View>
-                      <Pressable onPress={() => removeClass(cls.id)}>
-                        <Ionicons
-                          name="trash-outline"
-                          size={18}
-                          color={LabColors.danger}
-                        />
-                      </Pressable>
-                    </View>
-                  ))
+                    );
+                  })
                 )}
               </View>
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      {/* Modal Scanner QR Langsung (Praktikan) */}
+      <Modal
+        animationType="slide"
+        visible={scannerVisible}
+        onRequestClose={() => setScannerVisible(false)}>
+        <View style={styles.scannerScreen}>
+          <View style={styles.scannerHeader}>
+            <Text style={styles.scannerTitle}>Scan QR Code Presensi</Text>
+            <Pressable
+              onPress={() => setScannerVisible(false)}
+              style={styles.scannerCloseBtn}>
+              <Ionicons name="close" size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+          <CameraView
+            style={styles.cameraView}
+            facing="back"
+            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+            onBarcodeScanned={
+              scannerVisible
+                ? ({ data }) => handleQuickBarcodeScanned(data)
+                : undefined
+            }
+          />
+          <View style={styles.scannerFooter}>
+            <Text style={styles.scannerHint}>
+              Arahkan kamera ke QR Code sesi yang ditampilkan Asprak/Aslab.
+            </Text>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal Error Scan QR */}
+      <Modal
+        animationType="fade"
+        transparent
+        visible={Boolean(scanErrorModal)}
+        onRequestClose={() => setScanErrorModal(null)}>
+        <View style={styles.centerModalBackdrop}>
+          <View style={styles.centerModalBox}>
+            <Text style={styles.modalTitle}>Info Pemindaian QR</Text>
+            <Text style={styles.modalDesc}>{scanErrorModal}</Text>
+            <Pressable
+              onPress={() => setScanErrorModal(null)}
+              style={[
+                styles.saveModalBtn,
+                { backgroundColor: LabColors.primary },
+              ]}>
+              <Text style={styles.saveModalBtnText}>Mengerti</Text>
+            </Pressable>
           </View>
         </View>
       </Modal>
@@ -946,6 +1479,57 @@ const styles = StyleSheet.create({
   studentScopeRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  studentTopActions: {
+    gap: 10,
+  },
+  quickScanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: LabColors.primary,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  quickScanBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  scannerScreen: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+  },
+  scannerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 52,
+    paddingBottom: 16,
+  },
+  scannerTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  scannerCloseBtn: {
+    padding: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  cameraView: {
+    flex: 1,
+  },
+  scannerFooter: {
+    padding: 20,
+    alignItems: 'center',
+  },
+  scannerHint: {
+    fontSize: 13,
+    color: '#E2E8F0',
+    textAlign: 'center',
   },
   scopeChip: {
     flex: 1,
@@ -1246,6 +1830,33 @@ const styles = StyleSheet.create({
     color: LabColors.textPrimary,
     backgroundColor: LabColors.background,
   },
+  timeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  timeInput: {
+    flex: 1,
+    textAlign: 'center',
+  },
+  timeSeparator: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: LabColors.textSecondary,
+  },
+  wibBadge: {
+    backgroundColor: LabColors.surfaceMuted,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: LabColors.border,
+  },
+  wibText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: LabColors.textSecondary,
+  },
   saveModalBtn: {
     backgroundColor: LabColors.assistantAccent,
     paddingVertical: 13,
@@ -1299,6 +1910,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     color: LabColors.textPrimary,
+  },
+  halfCol: {
+    flex: 1,
+    gap: 6,
+  },
+  classFormHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cancelEditText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: LabColors.danger,
   },
   studentChipWrap: {
     flexDirection: 'row',

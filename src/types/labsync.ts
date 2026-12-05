@@ -23,7 +23,7 @@ export interface UserProfile {
 export interface LabLocation {
   id: string;
   name: string;
-  courseName: string;
+  courseName?: string;
   building: string;
   latitude: number;
   longitude: number;
@@ -40,9 +40,13 @@ export interface LabClass {
   id: string;
   name: string; // mis. PPK A1
   courseName: string;
+  labId?: string;
   labRoom: string;
+  gracePeriodMinutes?: number;
+  fineAmount?: number;
   assistantUid: string;
   assistantName: string;
+  asprakUids?: string[];
   studentUids: string[];
   createdAt: number;
 }
@@ -132,6 +136,13 @@ export interface AIClassification {
   errorMessage?: string;
 }
 
+export interface LeaveAttachment {
+  url: string;
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'file';
+}
+
 export interface LeaveRequest {
   id: string;
   sessionId: string;
@@ -142,6 +153,7 @@ export interface LeaveRequest {
   studentName: string;
   studentNim: string;
   reason: string;
+  attachment?: LeaveAttachment;
   aiClassification: AIClassification;
   status: LeaveStatus;
   reviewedByUid?: string;

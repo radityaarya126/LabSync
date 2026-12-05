@@ -145,3 +145,30 @@ export async function sendExpoPushNotifications(
     clearTimeout(timeoutId);
   }
 }
+
+/**
+ * Menampilkan notifikasi lokal langsung pada perangkat (bekerja gratis di Expo Go iOS/Android).
+ */
+export async function triggerLocalNotification(
+  title: string,
+  body: string,
+  data?: Record<string, string>
+): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status !== 'granted') return;
+
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title,
+        body,
+        sound: 'default',
+        data: data ?? {},
+      },
+      trigger: null,
+    });
+  } catch {
+    // Abaikan jika perangkat tidak mendukung local notification
+  }
+}
